@@ -183,7 +183,13 @@ async function main() {
     return;
   }
   const p = path.join(__dirname, '..', 'notify.json');
-  if (!fs.existsSync(p)) { console.error('notify.json 不存在，跳过推送'); return; }
+  // 2026-12-02 加固：缺内容必须失败，不能伪装成功。
+  // 此前这里是 return（退出码 0），构建静默跳过时本步骤仍被判 success，
+  // 下游「Mark DingTalk sent」就把当天写成已推，导致全天漏推且所有自检被短路。
+  if (!fs.existsSync(p)) {
+    console.error('notify.json 不存在：本次无可推送内容，判定为失败（勿回写已推状态）');
+    process.exit(1);
+  }
   const n = JSON.parse(fs.readFileSync(p, 'utf-8'));
   const { title, text } = buildMessage(n);
 
