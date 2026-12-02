@@ -36,7 +36,11 @@ function post(url, data) {
 async function main() {
   if (!SENDKEY) { console.log('未配置 SERVERCHAN_KEY，跳过推送'); return; }
   const p = path.join(__dirname, '..', 'notify.json');
-  if (!fs.existsSync(p)) { console.error('notify.json 不存在，跳过推送'); return; }
+  // 2026-12-02 加固：缺内容必须失败，不能伪装成功（同 notify_dingtalk.js）
+  if (!fs.existsSync(p)) {
+    console.error('notify.json 不存在：本次无可推送内容，判定为失败');
+    process.exit(1);
+  }
   const n = JSON.parse(fs.readFileSync(p, 'utf-8'));
 
   const todayUrl = SITE_BASE ? `${SITE_BASE}/${n.date}.html` : '';
