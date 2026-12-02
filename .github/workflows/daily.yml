@@ -135,13 +135,11 @@ jobs:
       # 钉钉幂等守护（2026-10-07，2026-10-15 加固）：
       # 钉钉由云端 09:00 定时任务负责推送（本地流程只推微信），若当天已被更早的运行推过
       # （09:00 延迟、本地兜底 repush 补过），定时任务不应再推一次到群。
-      # 判据「二选一命中即跳过」（2026-10-15 加固）：
-      #   ① state/dingtalk_last.txt == 今天（状态文件判据）；
-      #   ② 本次运行开始前当天页面已存在（steps.pub.outputs.already == 'yes'）——
-      #      说明当天完整轮次已被更早的运行跑过，钉钉必然已在那一轮处理过。
-      # 为何要加 ②：状态文件在被 git 历史重写（如一次错误的分支重放）时会回退，
-      # 单靠它会静默失效、导致重复推送（2026-10-15 实际发生过一次）。页面存在性
-      # 由 gh-pages 分支承载，比 state/*.txt 更难被主分支重写波及，作为第二保险。
+      # 判据（2026-12-02 收紧）：**只认 state/dingtalk_last.txt == 今天**。
+      #   原先还有第二判据「本次运行开始前当天页面已存在 ⇒ 视为已推」（2026-10-15 加固），
+      #   已于 2026-12-02 移除：页面存在只说明「发布过」，不等于「推过钉钉」。
+      #   12-02 事故中，前一次 run 构建静默跳过、钉钉未推却被写成已推，该判据会把漏推彻底锁死。
+      #   状态文件若被历史重写回退，宁可多推一次（群里重复一条，可容忍），也不能漏推。
       # 手动 dispatch / repush 不受限（手动＝明确要发）。
       - name: Check DingTalk already sent (钉钉幂等检查)
         id: dt
@@ -150,9 +148,8 @@ jobs:
           D=$(TZ=Asia/Shanghai date +%F)
           LAST=""
           if [ -f "state/dingtalk_last.txt" ]; then LAST=$(tr -d ' \r\n' < state/dingtalk_last.txt); fi
-          ALREADY="${{ steps.pub.outputs.already }}"
-          echo "last=[$LAST] today=[$D] page_already=[$ALREADY]"
-          if [ "$LAST" = "$D" ] || [ "$ALREADY" = "yes" ]; then
+          echo "last=[$LAST] today=[$D] page_already=[${{ steps.pub.outputs.already }}]"
+          if [ "$LAST" = "$D" ]; then
             echo "sent=yes" >> "$GITHUB_OUTPUT"
           else
             echo "sent=no" >> "$GITHUB_OUTPUT"
@@ -161,13 +158,20 @@ jobs:
       - name: DingTalk push (钉钉推送)
         id: dingtalk
         if: ${{ env.SKIP_TODAY != '1' && (github.event_name != 'schedule' || steps.dt.outputs.sent != 'yes') }}
-        run: node scripts/notify_dingtalk.js
+        run: node scripts/notify_dingtalk.js | tee dt_push.log
         continue-on-error: true
 
-      # 记录钉钉已推（供后续 schedule run 判重）；仅当确实执行且未被 SKIP_DINGTALK 测试开关跳过时记录
+      # 记录钉钉已推（供后续 schedule run 判重）
+      # 2026-12-02 加固：除「步骤未失败」外，还必须在推送日志里看到「推送成功 ✓」才回写状态，
+      # 杜绝「什么都没发、状态却写成已推」把当天所有自检/兜底短路的情况。
       - name: Mark DingTalk sent (记录钉钉已推)
         if: ${{ env.SKIP_TODAY != '1' && env.SKIP_DINGTALK != '1' && steps.dingtalk.outcome == 'success' }}
         run: |
+          if ! grep -q "推送成功 ✓" dt_push.log 2>/dev/null; then
+            echo "::warning::钉钉推送日志未见成功标记，不记录已推状态"
+            cat dt_push.log 2>/dev/null || true
+            exit 0
+          fi
           D=$(TZ=Asia/Shanghai date +%F)
           mkdir -p state
           echo "$D" > state/dingtalk_last.txt
